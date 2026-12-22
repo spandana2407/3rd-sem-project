@@ -1,0 +1,6 @@
+{
+  "name": "FinPulse",
+  "description": "Smart Financial Literacy and Budget Planner for Public — manage income, expenses, monthly budgets, savings goals, financial calculators, and literacy guides.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

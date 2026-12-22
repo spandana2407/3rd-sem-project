@@ -1,0 +1,300 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // Reusable Security Primitives
+    // -------------------------------------------------------------------------
+    function isValidId(id) {
+      return id is string
+        && id.size() >= 1
+        && id.size() <= 128
+        && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function parentUserExists(userId) {
+      return exists(/databases/$(database)/documents/users/$(userId));
+    }
+
+    function isValidIsoDate(val) {
+      return val is string
+        && val.size() == 10
+        && val.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$');
+    }
+
+    function isValidYearMonth(val) {
+      return val is string
+        && val.size() == 7
+        && val.matches('^[0-9]{4}-[0-9]{2}$');
+    }
+
+    function isValidExpenseCategory(val) {
+      return val in [
+        'Food',
+        'Shopping',
+        'Education',
+        'Transport',
+        'Entertainment',
+        'Bills',
+        'Healthcare',
+        'Others'
+      ];
+    }
+
+    function isValidIncomeCategory(val) {
+      return val in [
+        'Salary',
+        'Freelance',
+        'Business',
+        'Scholarship',
+        'Investments',
+        'Rental',
+        'Gift',
+        'Other Income'
+      ];
+    }
+
+    // -------------------------------------------------------------------------
+    // Validation Blueprints (called on BOTH create and update)
+    // -------------------------------------------------------------------------
+    function isValidUserProfile(data, userId) {
+      return data.uid is string
+        && data.uid == userId
+        && data.uid == request.auth.uid
+        && data.uid.size() >= 1
+        && data.uid.size() <= 128
+        && data.uid.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.displayName is string
+        && data.displayName.size() >= 1
+        && data.displayName.size() <= 80
+        && data.email is string
+        && data.email.size() >= 3
+        && data.email.size() <= 160
+        && data.currency in ['USD', 'INR', 'EUR', 'GBP']
+        && data.monthlySavingsTarget is number
+        && data.monthlySavingsTarget >= 0
+        && data.monthlySavingsTarget <= 100000000
+        && data.theme in ['light', 'dark']
+        && data.demoSeeded is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTransaction(data, userId) {
+      return data.ownerId is string
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && data.ownerId.size() >= 1
+        && data.ownerId.size() <= 128
+        && data.ownerId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.type in ['income', 'expense']
+        && data.amount is number
+        && data.amount > 0
+        && data.amount <= 100000000
+        && data.category is string
+        && (
+          (data.type == 'expense' && isValidExpenseCategory(data.category)) ||
+          (data.type == 'income' && isValidIncomeCategory(data.category))
+        )
+        && data.description is string
+        && data.description.size() >= 1
+        && data.description.size() <= 140
+        && isValidIsoDate(data.date)
+        && data.paymentMethod in ['Cash', 'Bank Transfer', 'UPI', 'Debit Card', 'Credit Card', 'Wallet', 'Other']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidBudget(data, userId) {
+      return data.ownerId is string
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && data.ownerId.size() >= 1
+        && data.ownerId.size() <= 128
+        && data.ownerId.matches('^[a-zA-Z0-9_\\-]+$')
+        && isValidYearMonth(data.month)
+        && data.category is string
+        && isValidExpenseCategory(data.category)
+        && data.limit is number
+        && data.limit > 0
+        && data.limit <= 100000000
+        && data.alertThreshold is number
+        && data.alertThreshold >= 50
+        && data.alertThreshold <= 100
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSavingsGoal(data, userId) {
+      return data.ownerId is string
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && data.ownerId.size() >= 1
+        && data.ownerId.size() <= 128
+        && data.ownerId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.title is string
+        && data.title.size() >= 1
+        && data.title.size() <= 80
+        && data.targetAmount is number
+        && data.targetAmount > 0
+        && data.targetAmount <= 100000000
+        && data.currentAmount is number
+        && data.currentAmount >= 0
+        && data.currentAmount <= 100000000
+        && isValidIsoDate(data.targetDate)
+        && data.category in ['Emergency Fund', 'Education', 'Travel', 'Home', 'Vehicle', 'Gadget', 'Health', 'Retirement', 'Other']
+        && data.notes is string
+        && data.notes.size() <= 200
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // -------------------------------------------------------------------------
+    // /users/{userId} — Private User Profile (PII strictly owner-only)
+    // -------------------------------------------------------------------------
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if false;
+
+      allow create: if isOwner(userId)
+        && isValidId(userId)
+        && incoming().keys().hasAll(['uid', 'displayName', 'email', 'currency', 'monthlySavingsTarget', 'theme', 'demoSeeded', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['uid', 'displayName', 'email', 'currency', 'monthlySavingsTarget', 'theme', 'demoSeeded', 'createdAt', 'updatedAt'])
+        && isValidUserProfile(incoming(), userId)
+        && incoming().email == request.auth.token.email
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isOwner(userId)
+        && isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().email == existing().email
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action: Update Profile Preferences
+          incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'currency', 'monthlySavingsTarget', 'theme', 'updatedAt']) ||
+          // Action: Mark Demo Data Seeded (one-way false -> true)
+          (existing().demoSeeded == false && incoming().demoSeeded == true && incoming().diff(existing()).affectedKeys().hasOnly(['demoSeeded', 'updatedAt']))
+        );
+
+      allow delete: if isValidId(userId) && isOwner(userId);
+
+      // -----------------------------------------------------------------------
+      // /users/{userId}/transactions/{transactionId}
+      // -----------------------------------------------------------------------
+      match /transactions/{transactionId} {
+        allow get: if isValidId(userId) && isValidId(transactionId) && isOwner(userId);
+        allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+
+        allow create: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(transactionId)
+          && incoming().keys().hasAll(['ownerId', 'type', 'amount', 'category', 'description', 'date', 'paymentMethod', 'createdAt', 'updatedAt'])
+          && incoming().keys().hasOnly(['ownerId', 'type', 'amount', 'category', 'description', 'date', 'paymentMethod', 'createdAt', 'updatedAt'])
+          && isValidTransaction(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && parentUserExists(userId);
+
+        allow update: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(transactionId)
+          && isValidTransaction(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['type', 'amount', 'category', 'description', 'date', 'paymentMethod', 'updatedAt']);
+
+        allow delete: if isValidId(userId) && isValidId(transactionId) && isOwner(userId);
+      }
+
+      // -----------------------------------------------------------------------
+      // /users/{userId}/budgets/{budgetId}
+      // -----------------------------------------------------------------------
+      match /budgets/{budgetId} {
+        allow get: if isValidId(userId) && isValidId(budgetId) && isOwner(userId);
+        allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+
+        allow create: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(budgetId)
+          && incoming().keys().hasAll(['ownerId', 'month', 'category', 'limit', 'alertThreshold', 'createdAt', 'updatedAt'])
+          && incoming().keys().hasOnly(['ownerId', 'month', 'category', 'limit', 'alertThreshold', 'createdAt', 'updatedAt'])
+          && isValidBudget(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && parentUserExists(userId);
+
+        allow update: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(budgetId)
+          && isValidBudget(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().month == existing().month
+          && incoming().category == existing().category
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['limit', 'alertThreshold', 'updatedAt']);
+
+        allow delete: if isValidId(userId) && isValidId(budgetId) && isOwner(userId);
+      }
+
+      // -----------------------------------------------------------------------
+      // /users/{userId}/goals/{goalId}
+      // -----------------------------------------------------------------------
+      match /goals/{goalId} {
+        allow get: if isValidId(userId) && isValidId(goalId) && isOwner(userId);
+        allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+
+        allow create: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(goalId)
+          && incoming().keys().hasAll(['ownerId', 'title', 'targetAmount', 'currentAmount', 'targetDate', 'category', 'notes', 'createdAt', 'updatedAt'])
+          && incoming().keys().hasOnly(['ownerId', 'title', 'targetAmount', 'currentAmount', 'targetDate', 'category', 'notes', 'createdAt', 'updatedAt'])
+          && isValidSavingsGoal(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && parentUserExists(userId);
+
+        allow update: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(goalId)
+          && isValidSavingsGoal(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            // Action: Contribute / Update Savings Balance
+            incoming().diff(existing()).affectedKeys().hasOnly(['currentAmount', 'updatedAt']) ||
+            // Action: Edit Full Goal Details
+            incoming().diff(existing()).affectedKeys().hasOnly(['title', 'targetAmount', 'currentAmount', 'targetDate', 'category', 'notes', 'updatedAt'])
+          );
+
+        allow delete: if isValidId(userId) && isValidId(goalId) && isOwner(userId);
+      }
+    }
+  }
+}
